@@ -615,6 +615,12 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
   background:rgba(255,255,255,.07);border:1px solid var(--border);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);}
 
+.search-field{flex:0 1 330px;min-width:200px;max-width:360px;}
+.search-wrap{position:relative;}
+.search-wrap input{width:100%;padding-right:30px;}
+.search-x{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:20px;height:20px;
+  border:0;border-radius:50%;background:transparent;color:var(--text-faint);cursor:pointer;font-size:15px;line-height:1;}
+.search-x:hover{color:var(--text);background:rgba(255,255,255,.08);}
 .more-row{display:flex;gap:8px;margin-top:10px;}
 .more-row .btn{flex:1;}
 .wide-modal{max-width:640px;}
@@ -762,7 +768,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v65 · 11.11.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v66 · 13.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -1019,6 +1025,13 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
         <input type="date" id="tableDateInput">
       </div>
       <button class="btn ghost tiny" id="clearTableDate">Показать все даты</button>
+      <div class="field search-field">
+        <label>Найти</label>
+        <div class="search-wrap">
+          <input type="text" id="tableSearch" placeholder="рум, сумма, дата, тег — через пробел">
+          <button class="search-x" id="clearSearch" title="Очистить" hidden>×</button>
+        </div>
+      </div>
     </div>
     <div class="chip-row" style="margin-bottom:10px;">
       <button type="button" class="chip-btn all small active" data-filter="ALL"><span>Все</span></button>
@@ -1671,6 +1684,7 @@ const SEED_DATA = [];
   // column next to it; the rest sits behind one click.
   const COLLAPSED_ROWS = 14;
   let tableExpanded = false;
+  let tableSearch = '';         // строка поиска над таблицей
   let tablePage = 1;            // окно таблицы: по PAGE_ROWS строк за шаг
   let tableSig = '';            // смена фильтров сбрасывает окно в начало
   const PAGE_ROWS = 50;
@@ -3348,6 +3362,23 @@ const SEED_DATA = [];
 
   // Счётчик в углу панели: сколько сыграно сегодня, сколько попало под фильтры
   // и сколько записей ещё ждут результата.
+  // Поиск по таблице: слова через пробел, каждое должно найтись
+  // хоть в чём-нибудь из строки — дате, руме, валюте, тегах или суммах.
+  function rowHaystack(t){
+    const tags = (t.tags || []).map(id=> `${tagLabel(id)} ${tagShort(id)} ${rowShort(id)}`).join(' ');
+    const nums = [t.buyin, t.rebuy, cost(t), t.result, t.ticket, t.place, t.field]
+      .filter(v=> v !== null && v !== undefined && v !== 0)
+      .map(v=> `${v} ${fmt(v)}`).join(' ');
+    return [t.date, t.note, t.currency, SYM[t.currency], tags, nums,
+            t.result === null ? 'незавершён ожидается' : 'завершён']
+      .join(' ').toLowerCase().replace(/\u00A0/g, ' ');
+  }
+  function matchSearch(t, words){
+    if(!words.length) return true;
+    const hay = rowHaystack(t);
+    return words.every(w=> hay.includes(w));
+  }
+
   function renderTourCounter(){
     const box = $('tourCounter');
     if(!box) return;
@@ -3379,6 +3410,8 @@ const SEED_DATA = [];
     if(tableDateFilter){
       list = list.filter(t => t.date === tableDateFilter);
     }
+    const sWords = tableSearch.trim().toLowerCase().replace(/\u00A0/g, ' ').split(/\s+/).filter(Boolean);
+    if(sWords.length) list = list.filter(t => matchSearch(t, sWords));
     // Newest first. Within one date the later-added row wins, so a tournament
     // entered just now sits at the very top instead of at the end of its day.
     const order = new Map();
@@ -3389,7 +3422,7 @@ const SEED_DATA = [];
     });
     const totalMatched = list.length;
     // сменились фильтры — начинаем листать заново
-    const sig = [filterCurrency, tableRoomFilter, statusFilter, tableDateFilter, period, tagFilter].join('|');
+    const sig = [filterCurrency, tableRoomFilter, statusFilter, tableDateFilter, period, tagFilter, tableSearch].join('|');
     if(sig !== tableSig){ tableSig = sig; tablePage = 1; tableExpanded = false; }
     let shown = list;
     const windowSize = PAGE_ROWS * tablePage;
@@ -3401,6 +3434,9 @@ const SEED_DATA = [];
     $('tableCount').textContent = tableDateFilter
       ? `(${totalMatched} за ${tableDateFilter})`
       : (restInBase > 0 ? `(последние ${shown.length} из ${totalMatched})` : `(${totalMatched})`);
+    const sx = $('clearSearch');
+    if(sx) sx.hidden = !tableSearch;
+    if(sWords.length && !totalMatched) $('emptyMsg').textContent = 'По запросу ничего не нашлось — попробуйте другое слово или очистите поиск.';
     $('emptyMsg').style.display = shown.length ? 'none' : 'block';
 
     const hidden = Math.max(0, shown.length - COLLAPSED_ROWS);
@@ -3873,6 +3909,23 @@ const SEED_DATA = [];
             : 'Количество игроков вводится прямо в строке турнира — в окошке «AFS» слева от кнопок; оно записывается при нажатии «✓» или при сохранении результата. Турниры без него в AFS не учитываются.'}</div></div>`;
       })()}
       ${(()=>{
+        // ——— на сколько байинов хватает банкролла ———
+        const sym = SYM[baseCurrency];
+        const pb = pokerBankrollState(generalState());
+        const abi = s.abi || 0;
+        const bi = abi > 0 ? pb.total / abi : 0;
+        const biRooms = abi > 0 ? pb.rooms / abi : 0;
+        const cls = bi >= 100 ? 'pos' : (bi >= 50 ? '' : 'neg');
+        return `<div class="stat"><div class="lbl">Банкролл в байинах</div>
+          <div class="val ${abi > 0 ? cls : 'neutral'}">${abi > 0 ? Math.round(bi).toLocaleString('ru-RU') : '—'}</div>
+          <div class="stat-sub">${abi > 0
+            ? `Покерный банкролл ${fmt(pb.total)} ${sym} при среднем байине ${fmt(abi)} ${sym} ${lblPeriod}. ` +
+              `На румах лежит ${fmt(pb.rooms)} ${sym} — это ${Math.round(biRooms)} ${plural(Math.round(biRooms), ['байин', 'байина', 'байинов'])}, остальное в кошельках. ` +
+              `Для MTT обычно считают запасом 100 байинов и больше; меньше 50 — тонко для такой дисперсии, как у турниров. ` +
+              `Байин берётся средний по выбранному периоду и фильтрам, так что цифра меняется вместе с ними.`
+            : 'Нужен хотя бы один турнир с байином в выборке, чтобы было на что делить.'}</div></div>`;
+      })()}
+      ${(()=>{
         const outView = statSide === 'EXPENSE' || OUTSIDE_TAGS.some(o=>o.id === statSide);
         const ses = outView ? s.allSessions : s.sessions;
         const per = outView ? (s.allSessions ? s.allCount / s.allSessions : 0) : s.perSession;
@@ -4175,6 +4228,39 @@ const SEED_DATA = [];
           <div class="stat-sub">${use.length
             ? `Выигранные билеты считаются выигрышем наравне с деньгами — иначе сателлиты выглядели бы сплошным минусом. Турнир попадает в каждую свою группу, поэтому сумма по строкам больше общего числа турниров. В зачёт идут теги минимум с ${MIN_TAG_N} турнирами. Коды те же, что на кнопках в строке турнира; наведите на строку, чтобы увидеть полное название. Фрироллы сюда не входят.`
             : 'Проставьте турнирам теги — и здесь появится ROI по типам: SpKO, PSKO, мистери, сателлиты, турбо.'}</div></div>`;
+      })()}
+      ${(()=>{
+        // ——— ROI по румам: где деньги зарабатываются, а где утекают ———
+        const sym = SYM[baseCurrency];
+        const gr = {};
+        periodList.forEach(t=>{
+          if(!isCountable(t) || t.result === null || isFreeroll(t)) return;
+          const room = (t.note || '').trim() || '— без рума —';
+          if(!gr[room]) gr[room] = {room, n: 0, profit: 0, stake: 0};
+          gr[room].n++;
+          gr[room].profit += conv(t.result + (t.ticket || 0) - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          if(!paidByTicket(t)) gr[room].stake += conv(cost(t), t.currency, t.date);
+        });
+        const rooms = Object.values(gr).filter(r=> r.stake > 0)
+          .map(r=>({...r, roi: r.profit / r.stake * 100, abi: r.stake / r.n}))
+          .sort((a, b)=> b.roi - a.roi);
+        const THIN = 100;                       // меньше этого — выборка ещё ни о чём
+        const rowsR = rooms.map(r=>{
+          const c = r.profit > 0 ? 'pos' : (r.profit < 0 ? 'neg' : 'neutral');
+          return `<div class="bi3-row" title="${escapeHtml(r.room)} · ABI ${fmt(r.abi)} ${sym}${r.n < THIN ? ' · выборка меньше ' + THIN + ' турниров' : ''}">` +
+                 `<b>${escapeHtml(r.room)}${r.n < THIN ? ' <span class="rb">?</span>' : ''}</b><i>${r.n}</i>` +
+                 `<s class="${c}">${r.roi > 0 ? '+' : ''}${r.roi.toFixed(1)}%</s>` +
+                 `<em>${r.profit > 0 ? '+' : ''}${fmt(r.profit)} ${sym} · ABI ${fmt(r.abi)}</em></div>`;
+        });
+        const thin = rooms.filter(r=> r.n < THIN).length;
+        return `<div class="stat wide"><div class="lbl">ROI по румам</div>
+          ${rooms.length ? `<div class="bi3 ten">${twoCols(rowsR)}</div>` : '<div class="val neutral">—</div>'}
+          <div class="stat-sub">${rooms.length
+            ? `Выигранные билеты считаются выигрышем наравне с деньгами, фрироллы не считаются вовсе. ` +
+              `Рядом с профитом — средний байин этого рума: разница в лимитах объясняет половину разницы в ROI. ` +
+              (thin ? `Знаком «?» помечены румы, где сыграно меньше ${THIN} турниров — там ROI ещё ни о чём не говорит. ` : '') +
+              `Считается по выбранному периоду и фильтрам.`
+            : 'нет завершённых турниров'}</div></div>`;
       })()}
       ${(()=>{
         // ——— помесячно: турниров, ABI, ROI, профит ———
@@ -6283,6 +6369,20 @@ const SEED_DATA = [];
     tableDateFilter = $('tableDateInput').value || null;
     renderTable();
   });
+  {
+    const si = $('tableSearch');
+    let tmr = null;
+    si.addEventListener('input', ()=>{
+      clearTimeout(tmr);
+      tmr = setTimeout(()=>{ tableSearch = si.value; renderTable(); }, 160);
+    });
+    si.addEventListener('keydown', (e)=>{
+      if(e.key === 'Escape'){ si.value = ''; tableSearch = ''; renderTable(); }
+    });
+    $('clearSearch').addEventListener('click', ()=>{
+      si.value = ''; tableSearch = ''; renderTable(); si.focus();
+    });
+  }
   $('clearTableDate').addEventListener('click', ()=>{
     tableDateFilter = null;
     $('tableDateInput').value = '';
