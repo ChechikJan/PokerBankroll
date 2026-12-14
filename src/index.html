@@ -768,7 +768,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v66 · 13.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v67 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -3874,9 +3874,13 @@ const SEED_DATA = [];
     statList = periodList;          // график рисует этот же срез
 
     // --- summary tiles: always in baseCurrency across ALL currencies ---
-    // Satellites pay out in tickets, and rakeback often arrives as a ticket too.
-    // In those two views a won ticket is the payout, so it belongs in the profit.
-    const foldSat = (statSide === 'SAT' || statSide === 'RAKE');
+    // Сателлит платит билетом, рейкбек часто тоже приходит билетом. Если весь срез
+    // состоит из них, билет и есть выплата — он должен идти в профит и ROI.
+    // Смотрим на сам срез, а не на то, какой кнопкой он набран: так правило
+    // одинаково срабатывает и для кнопки «Сателлиты», и для фильтра по тегу,
+    // и для «своей статистики» с отмеченным тегом. В смешанном срезе не срабатывает.
+    const sliceAllHave = (id)=> periodList.length > 0 && periodList.every(t=> (t.tags || []).includes(id));
+    const foldSat = statSide === 'SAT' || statSide === 'RAKE' || sliceAllHave('SAT') || sliceAllHave('RAKE');
     const lblPeriod = PERIOD_LABEL[period] || 'за период';
     const s = computeStats(periodList, conv, foldSat);
     const cls = s.profit>0?'pos':(s.profit<0?'neg':'neutral');
