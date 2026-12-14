@@ -768,7 +768,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v67 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v68 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -4204,13 +4204,18 @@ const SEED_DATA = [];
         const g = {};
         periodList.forEach(t=>{
           if(!isCountable(t) || t.result === null || isFreeroll(t)) return;
-          // билет — тоже выигрыш: без него сателлиты выглядели бы сплошным минусом
-          const p = conv(t.result + (t.ticket || 0) - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          const money = conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          const tick = conv(t.ticket || 0, t.currency, t.date);
           const st2 = paidByTicket(t) ? 0 : conv(cost(t), t.currency, t.date);
           (t.tags || []).forEach(id=>{
             if(OUTSIDE_TAGS.some(o=>o.id === id)) return;
-            if(!g[id]) g[id] = {id, n: 0, profit: 0, stake: 0};
-            g[id].n++; g[id].profit += p; g[id].stake += st2;
+            if(!g[id]) g[id] = {id, n: 0, profit: 0, stake: 0, tick: 0};
+            g[id].n++; g[id].stake += st2; g[id].tick += tick;
+            // Билет — это выплата только там, где он и есть приз: в сателлите
+            // и в рейкбеке. В обычном турнире он живёт отдельной строкой, как
+            // и в остальной статистике, иначе одна и та же выборка показывала
+            // бы разный ROI в плашке и под фильтром по тегу.
+            g[id].profit += money + ((id === 'SAT' || id === 'RAKE') ? tick : 0);
           });
         });
         const MIN_TAG_N = 20;
@@ -4222,7 +4227,9 @@ const SEED_DATA = [];
         const rowsTList = use.map(r=>{
           const roiT = r.roi;
           const c = r.profit > 0 ? 'pos' : (r.profit < 0 ? 'neg' : 'neutral');
-          return `<div class="bi3-row" title="${escapeHtml(tagLabel(r.id))}"><b>${escapeHtml(rowShort(r.id))}</b><i>${r.n}</i>` +
+          const tipT = escapeHtml(tagLabel(r.id)) +
+            (r.tick ? ` · билетов на ${fmt(r.tick)} ${sym}` + ((r.id === 'SAT' || r.id === 'RAKE') ? ' — учтены в профите' : ' — считаются отдельно от профита') : '');
+          return `<div class="bi3-row" title="${tipT}"><b>${escapeHtml(rowShort(r.id))}</b><i>${r.n}</i>` +
                  `<s class="${c}">${roiT > 0 ? '+' : ''}${roiT.toFixed(1)}%</s>` +
                  `<em>${r.profit > 0 ? '+' : ''}${fmt(r.profit)} ${sym}</em></div>`;
         });
@@ -4230,7 +4237,7 @@ const SEED_DATA = [];
         return `<div class="stat wide"><div class="lbl">ROI по типам турниров</div>
           ${use.length ? `<div class="bi3 ten">${rowsT}</div>` : '<div class="val neutral">—</div>'}
           <div class="stat-sub">${use.length
-            ? `Выигранные билеты считаются выигрышем наравне с деньгами — иначе сателлиты выглядели бы сплошным минусом. Турнир попадает в каждую свою группу, поэтому сумма по строкам больше общего числа турниров. В зачёт идут теги минимум с ${MIN_TAG_N} турнирами. Коды те же, что на кнопках в строке турнира; наведите на строку, чтобы увидеть полное название. Фрироллы сюда не входят.`
+            ? `Билет считается выплатой только у сателлитов и рейкбека — там он и есть приз; в остальных строках билеты идут отдельно от профита, как и везде в статистике. Наведите на строку, чтобы увидеть, на сколько билетов там выиграно. Турнир попадает в каждую свою группу, поэтому сумма по строкам больше общего числа турниров. В зачёт идут теги минимум с ${MIN_TAG_N} турнирами. Коды те же, что на кнопках в строке турнира; наведите на строку, чтобы увидеть полное название. Фрироллы сюда не входят.`
             : 'Проставьте турнирам теги — и здесь появится ROI по типам: SpKO, PSKO, мистери, сателлиты, турбо.'}</div></div>`;
       })()}
       ${(()=>{
@@ -4240,9 +4247,11 @@ const SEED_DATA = [];
         periodList.forEach(t=>{
           if(!isCountable(t) || t.result === null || isFreeroll(t)) return;
           const room = (t.note || '').trim() || '— без рума —';
-          if(!gr[room]) gr[room] = {room, n: 0, profit: 0, stake: 0};
+          if(!gr[room]) gr[room] = {room, n: 0, profit: 0, stake: 0, tick: 0};
+          const sat = (t.tags || []).includes('SAT') || (t.tags || []).includes('RAKE');
           gr[room].n++;
-          gr[room].profit += conv(t.result + (t.ticket || 0) - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          gr[room].tick += conv(t.ticket || 0, t.currency, t.date);
+          gr[room].profit += conv(t.result + (sat ? (t.ticket || 0) : 0) - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
           if(!paidByTicket(t)) gr[room].stake += conv(cost(t), t.currency, t.date);
         });
         const rooms = Object.values(gr).filter(r=> r.stake > 0)
@@ -4251,7 +4260,9 @@ const SEED_DATA = [];
         const THIN = 100;                       // меньше этого — выборка ещё ни о чём
         const rowsR = rooms.map(r=>{
           const c = r.profit > 0 ? 'pos' : (r.profit < 0 ? 'neg' : 'neutral');
-          return `<div class="bi3-row" title="${escapeHtml(r.room)} · ABI ${fmt(r.abi)} ${sym}${r.n < THIN ? ' · выборка меньше ' + THIN + ' турниров' : ''}">` +
+          return `<div class="bi3-row" title="${escapeHtml(r.room)} · ABI ${fmt(r.abi)} ${sym}${
+                   r.tick ? ' · билетов на ' + fmt(r.tick) + ' ' + sym : ''}${
+                   r.n < THIN ? ' · выборка меньше ' + THIN + ' турниров' : ''}">` +
                  `<b>${escapeHtml(r.room)}${r.n < THIN ? ' <span class="rb">?</span>' : ''}</b><i>${r.n}</i>` +
                  `<s class="${c}">${r.roi > 0 ? '+' : ''}${r.roi.toFixed(1)}%</s>` +
                  `<em>${r.profit > 0 ? '+' : ''}${fmt(r.profit)} ${sym} · ABI ${fmt(r.abi)}</em></div>`;
@@ -4260,7 +4271,7 @@ const SEED_DATA = [];
         return `<div class="stat wide"><div class="lbl">ROI по румам</div>
           ${rooms.length ? `<div class="bi3 ten">${twoCols(rowsR)}</div>` : '<div class="val neutral">—</div>'}
           <div class="stat-sub">${rooms.length
-            ? `Выигранные билеты считаются выигрышем наравне с деньгами, фрироллы не считаются вовсе. ` +
+            ? `Билеты сателлитов и рейкбека входят в профит рума — там билет и есть приз; билеты, выигранные в обычных турнирах, считаются отдельно. Фрироллы не считаются вовсе. ` +
               `Рядом с профитом — средний байин этого рума: разница в лимитах объясняет половину разницы в ROI. ` +
               (thin ? `Знаком «?» помечены румы, где сыграно меньше ${THIN} турниров — там ROI ещё ни о чём не говорит. ` : '') +
               `Считается по выбранному периоду и фильтрам.`
