@@ -768,7 +768,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v68 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v69 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -2396,6 +2396,17 @@ const SEED_DATA = [];
   function isSat(t){ return (t.tags || []).includes('SAT'); }
   function satTicket(t){ return isSat(t) && (t.ticket || 0) > 0; }
 
+  // Срез целиком из сателлитов (или целиком из рейкбека): там выигранный билет
+  // и есть выплата, поэтому он идёт в профит — и в плашках, и на графике.
+  function sliceFoldsTickets(list){
+    if(!list || !list.length) return false;
+    return list.every(t=> (t.tags || []).includes('SAT')) ||
+           list.every(t=> (t.tags || []).includes('RAKE'));
+  }
+  function netOf(t, fold){
+    return t.result - (paidByTicket(t) ? 0 : cost(t)) + (fold ? (t.ticket || 0) : 0);
+  }
+
   function isFreeroll(t){
     return (t.tags || []).includes('FREE') || cost(t) < 0.05;
   }
@@ -3797,12 +3808,12 @@ const SEED_DATA = [];
   const SESSION_BUCKETS = [[1,5,'1–5 турниров'],[6,15,'6–15 турниров'],[16,30,'16–30 турниров'],[31,Infinity,'31 и больше']];
 
   // просадка, серия сессий, ITM и профит на сессию по выбранной выборке
-  function seriesStats(list, conv){
+  function seriesStats(list, conv, fold){
     const done = list.filter(t=>t.result !== null);
     const byDay = {};
     let total = 0;
     done.forEach(t=>{
-      const p = conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+      const p = conv(netOf(t, fold), t.currency, t.date);
       byDay[t.date] = (byDay[t.date] || 0) + p;
       total += p;
     });
@@ -3879,8 +3890,7 @@ const SEED_DATA = [];
     // Смотрим на сам срез, а не на то, какой кнопкой он набран: так правило
     // одинаково срабатывает и для кнопки «Сателлиты», и для фильтра по тегу,
     // и для «своей статистики» с отмеченным тегом. В смешанном срезе не срабатывает.
-    const sliceAllHave = (id)=> periodList.length > 0 && periodList.every(t=> (t.tags || []).includes(id));
-    const foldSat = statSide === 'SAT' || statSide === 'RAKE' || sliceAllHave('SAT') || sliceAllHave('RAKE');
+    const foldSat = statSide === 'SAT' || statSide === 'RAKE' || sliceFoldsTickets(periodList);
     const lblPeriod = PERIOD_LABEL[period] || 'за период';
     const s = computeStats(periodList, conv, foldSat);
     const cls = s.profit>0?'pos':(s.profit<0?'neg':'neutral');
@@ -3938,7 +3948,7 @@ const SEED_DATA = [];
           <div class="stat-sub">${outView ? s.allCount : s.count} / ${ses || 0}</div></div>`;
       })()}
       ${(()=>{
-        const x = seriesStats(periodList, conv);
+        const x = seriesStats(periodList, conv, foldSat);
         const abi = s.abi || 0;
         const ddBi = abi ? (x.dd / abi) : 0;
         const psCls = x.perSession > 0 ? 'pos' : (x.perSession < 0 ? 'neg' : 'neutral');
@@ -3957,12 +3967,12 @@ const SEED_DATA = [];
         let known = 0, fin = 0, places = [], finProfit = 0;
         periodList.forEach(t=>{
           if(!isCountable(t)) return;
-          if(t.final){ fin++; finProfit += conv(t.result !== null ? t.result - (paidByTicket(t) ? 0 : cost(t)) : 0, t.currency, t.date); if(t.place) places.push(t.place); }
+          if(t.final){ fin++; finProfit += conv(t.result !== null ? netOf(t, foldSat) : 0, t.currency, t.date); if(t.place) places.push(t.place); }
           const b = bustBucket(t);
           if(!b) return;
           known++;
           buckets[b].n++;
-          buckets[b].profit += conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          buckets[b].profit += conv(netOf(t, foldSat), t.currency, t.date);
         });
         const pc = (v)=> known ? (v / known * 100).toFixed(1) + '%' : '—';
         const sym = SYM[baseCurrency];
@@ -4008,14 +4018,22 @@ const SEED_DATA = [];
           if(!by[key]) by[key] = {n: 0, profit: 0, stake: 0, reSum: 0, cur: t.currency, bi, re};
           by[key].n++;
           by[key].reSum += t.rebuy || 0;
-          by[key].profit += conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          by[key].profit += conv(netOf(t, foldSat), t.currency, t.date);
           if(!paidByTicket(t)) by[key].stake += conv(cost(t), t.currency, t.date);
         });
         // «500 +» — тот же байин, но сыгранный с ребаями; в скобках средний ребай
         const biName = (r)=> `${fmtBi(r.bi)} ${SYM[r.cur]}${r.re ? ' +' : ''}`;
         const biAvgRe = (r)=> r.re
-          ? ` <span class="rb" title="средний ребай на турнир">(${fmtBi(Math.round(r.reSum / r.n * 100) / 100)})</span>`
+          ? ` <span class="rb">(${fmtBi(Math.round(r.reSum / r.n * 100) / 100)})</span>`
           : '';
+        // в таблице турниров колонка «Байин» показывает полную стоимость входа,
+        // а здесь группировка идёт по номиналу — поясняем, чтобы не путалось
+        const biTip = (r)=>{
+          const avgRe = r.re ? Math.round(r.reSum / r.n * 100) / 100 : 0;
+          return escapeHtml(`Номинал байина ${fmtBi(r.bi)} ${SYM[r.cur]}` +
+            (r.re ? `, средний ребай ${fmtBi(avgRe)} — в таблице турниров такая строка показана полной стоимостью входа, около ${fmtBi(r.bi + avgRe)} ${SYM[r.cur]}` : '') +
+            `. Турниров: ${r.n}.`);
+        };
         const rows = Object.values(by);
         const sym = SYM[baseCurrency];
         // топ-3 байина по прибыли; в зачёт идут байины, сыгранные больше 100 раз
@@ -4026,7 +4044,7 @@ const SEED_DATA = [];
         const biRows = top3.map(r=>{
           const per = r.profit / r.n;
           const c = r.profit > 0 ? 'pos' : (r.profit < 0 ? 'neg' : 'neutral');
-          return `<div class="bi3-row"><b>${biName(r)}${biAvgRe(r)}</b><i>${r.n}</i>` +
+          return `<div class="bi3-row" title="${biTip(r)}"><b>${biName(r)}${biAvgRe(r)}</b><i>${r.n}</i>` +
                  `<s class="${c}">${r.profit > 0 ? '+' : ''}${fmt(r.profit)} ${sym}</s>` +
                  `<em>${per > 0 ? '+' : ''}${fmt(per)} ${sym} с турнира</em></div>`;
         }).join('');
@@ -4034,7 +4052,7 @@ const SEED_DATA = [];
           ${top3.length ? `<div class="bi3">${biRows}</div>` : '<div class="val neutral">—</div>'}
           <div class="stat-sub">${top3.length
             ? (enough
-                ? `Байин берётся по номиналу. Турниры, сыгранные с ребаями, идут отдельной строкой «500 +», в скобках — средний ребай на турнир. В зачёт идут байины, сыгранные больше ${MIN_BI} раз — таких в выборке ${biPool.length}. Вторая колонка — сколько турниров сыграно, последняя — средняя прибыль одного турнира этого байина.`
+                ? `Байин берётся по номиналу, без ребаев, — в таблице турниров колонка «Байин» показывает другое: полную стоимость входа. Турниры, сыгранные с ребаями, идут отдельной строкой «500 +», в скобках — средний ребай на турнир, так что полный вход у них равен сумме этих двух чисел. В зачёт идут байины, сыгранные больше ${MIN_BI} раз — таких в выборке ${biPool.length}. Вторая колонка — сколько турниров сыграно, последняя — средняя прибыль одного турнира этого байина.`
                 : `Ни один байин не сыгран больше ${MIN_BI} раз — показаны лучшие из того, что есть. Вторая колонка — сколько турниров сыграно, последняя — средняя прибыль одного турнира.`)
             : 'нет завершённых турниров'}</div></div>
         ${(()=>{
@@ -4048,7 +4066,7 @@ const SEED_DATA = [];
             .slice(0, 10);
           const roiRowList = top.map(r=>{
             const c = r.roi > 0 ? 'pos' : (r.roi < 0 ? 'neg' : 'neutral');
-            return `<div class="bi3-row"><b>${biName(r)}${biAvgRe(r)}</b><i>${r.n}</i>` +
+            return `<div class="bi3-row" title="${biTip(r)}"><b>${biName(r)}${biAvgRe(r)}</b><i>${r.n}</i>` +
                    `<s class="${c}">${r.roi > 0 ? '+' : ''}${r.roi.toFixed(1)}%</s>` +
                    `<em>${r.profit > 0 ? '+' : ''}${fmt(r.profit)} ${sym}</em></div>`;
           });
@@ -4057,14 +4075,14 @@ const SEED_DATA = [];
             ${top.length ? `<div class="bi3 ten">${roiRows}</div>` : '<div class="val neutral">—</div>'}
             <div class="stat-sub">${top.length
               ? (enoughR
-                  ? `Байин берётся по номиналу. Турниры с ребаями — отдельная строка «500 +», в скобках средний ребай на турнир; во вложенное ребаи входят полностью, иначе ROI был бы завышен. В зачёт идут байины, сыгранные больше ${MIN_ROI_N} раз — таких в выборке ${qual.length}. Вторая колонка — сколько турниров сыграно, дальше ROI и профит.`
+                  ? `Байин берётся по номиналу, без ребаев, — в таблице турниров колонка «Байин» показывает полную стоимость входа, поэтому одна и та же сумма там и здесь значит разное. Турниры с ребаями — отдельная строка «500 +», в скобках средний ребай на турнир; во вложенное ребаи входят полностью, иначе ROI был бы завышен. В зачёт идут байины, сыгранные больше ${MIN_ROI_N} раз — таких в выборке ${qual.length}. Вторая колонка — сколько турниров сыграно, дальше ROI и профит.`
                   : `Ни один байин не сыгран больше ${MIN_ROI_N} раз — показаны все, что есть. Байин берётся по номиналу, турниры с ребаями — отдельной строкой «500 +».`)
               : 'нет завершённых турниров'}</div></div>`;
         })()}
       ${(()=>{
         // ——— достоверность ROI: сигма и 95% интервал в байинах ———
         const live = periodList.filter(t=> t.result !== null && isCountable(t) && !paidByTicket(t) && !isFreeroll(t) && cost(t) > 0);
-        const rr = live.map(t=> (t.result - cost(t)) / cost(t));   // в байинах, валюта не важна
+        const rr = live.map(t=> (t.result + (foldSat ? (t.ticket || 0) : 0) - cost(t)) / cost(t));   // в байинах, валюта не важна
         const nR = rr.length;
         const mean = nR ? rr.reduce((a, b)=> a + b, 0) / nR : 0;
         const sd = nR > 1 ? Math.sqrt(rr.reduce((a, b)=> a + (b - mean) * (b - mean), 0) / nR) : 0;
@@ -4085,7 +4103,7 @@ const SEED_DATA = [];
       ${(()=>{
         // ——— сколько профита делает верхушка ———
         const done2 = periodList.filter(t=> t.result !== null && isCountable(t));
-        const ps = done2.map(t=> conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date)).sort((a, b)=> b - a);
+        const ps = done2.map(t=> conv(netOf(t, foldSat), t.currency, t.date)).sort((a, b)=> b - a);
         const totalP = ps.reduce((a, b)=> a + b, 0);
         const n1 = Math.max(1, Math.round(ps.length * 0.01));
         const top1 = ps.slice(0, n1).reduce((a, b)=> a + b, 0);
@@ -4093,7 +4111,7 @@ const SEED_DATA = [];
         let acc = 0, half = 0;
         for(const v of ps){ if(v <= 0) break; acc += v; half++; if(acc >= plus / 2) break; }
         const paidLive = periodList.filter(t=> t.result !== null && isCountable(t) && !paidByTicket(t) && !isFreeroll(t) && cost(t) > 0);
-        const big = paidLive.filter(t=> (t.result - cost(t)) / cost(t) >= 10).length;
+        const big = paidLive.filter(t=> (t.result + (foldSat ? (t.ticket || 0) : 0) - cost(t)) / cost(t) >= 10).length;
         const rest = totalP - top1;
         return `<div class="stat"><div class="lbl">Профит без топ-1%</div>
           <div class="val ${rest > 0 ? 'pos' : (rest < 0 ? 'neg' : 'neutral')}">${ps.length ? `${rest > 0 ? '+' : ''}${fmt(rest)} ${sym}` : '—'}</div>
@@ -4172,10 +4190,10 @@ const SEED_DATA = [];
         // ——— текущая просадка: от последнего пика профита ———
         const seq = periodList.filter(t=> t.result !== null && isCountable(t))
           .slice().sort((a, b)=> (a.date || '').localeCompare(b.date || '') || (a.ts || 0) - (b.ts || 0));
-        const maxDD = seriesStats(periodList, conv).dd || 0;
+        const maxDD = seriesStats(periodList, conv, foldSat).dd || 0;
         let run = 0, peak = 0, peakAt = null, peakI = -1;
         seq.forEach((t, i)=>{
-          run += conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          run += conv(netOf(t, foldSat), t.currency, t.date);
           if(run >= peak){ peak = run; peakAt = t.date; peakI = i; }
         });
         const dd = run - peak;
@@ -4287,7 +4305,7 @@ const SEED_DATA = [];
           if(!m[k]) m[k] = {n: 0, profit: 0, stake: 0, abiSum: 0, abiN: 0};
           const e = m[k];
           e.n++;
-          e.profit += conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date);
+          e.profit += conv(netOf(t, foldSat), t.currency, t.date);
           if(!isFreeroll(t)){
             e.abiSum += conv(cost(t), t.currency, t.date); e.abiN++;
             if(!paidByTicket(t)) e.stake += conv(cost(t), t.currency, t.date);
@@ -4490,7 +4508,7 @@ const SEED_DATA = [];
       WEEKDAYS.forEach((name, i)=>{
         const sub = map[i];
         if(!sub || !sub.length) return;
-        const x = seriesStats(sub, conv);
+        const x = seriesStats(sub, conv, foldSat);
         rows.push({name: `${name} · ${x.sessions} сес.`, st: computeStats(sub, conv, foldSat), cur: baseCurrency});
       });
       rows.push({name: 'ИТОГО в ' + baseCurrency, st: s, cur: baseCurrency, total: true});
@@ -4817,13 +4835,14 @@ const SEED_DATA = [];
     const box = $('topWins');
     if(!box) return;
     const conv = (amt, from, when) => chartMode === 'per' ? amt : convertAt(amt, from, cur, when);
+    const foldW = sliceFoldsTickets(list);
     const wins = list
       .filter(t => t.result !== null)
       .map(t=>({
         room: (t.note || '').trim() || 'без рума',
         date: t.date,
         currency: t.currency,
-        profit: conv(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, t.date)
+        profit: conv(netOf(t, foldW), t.currency, t.date)
       }))
       .filter(w => w.profit > 0)
       .sort((a,b)=> b.profit - a.profit)
@@ -4922,12 +4941,13 @@ const SEED_DATA = [];
   function renderMonthsChart(){
     const cur = baseCurrency;
     const by = {};
+    const foldM = sliceFoldsTickets(statList);
     statList.forEach(t=>{
       const m = (t.date || '').slice(0, 7);
       if(!m) return;
       if(isExpense(t)){ by[m] = (by[m] || 0) - convertAt(cost(t), t.currency, cur, t.date); return; }
       if(t.result === null) return;
-      by[m] = (by[m] || 0) + convertAt(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, cur, t.date);
+      by[m] = (by[m] || 0) + convertAt(netOf(t, foldM), t.currency, cur, t.date);
     });
     const months = Object.keys(by).sort();
     const MN = ['янв','фев','мар','апр','май','июн','июл','авг','сен','окт','ноя','дек'];
@@ -4964,11 +4984,12 @@ const SEED_DATA = [];
     // chronological order; ties inside a day keep their original sequence
     list = list.slice().sort((a,b)=> a.date < b.date ? -1 : (a.date > b.date ? 1 : 0));
 
+    const fold = sliceFoldsTickets(list);
     let running = 0;
     const values = [];
     const dates = [];
     list.forEach(t=>{
-      const net = t.result - (paidByTicket(t) ? 0 : cost(t));
+      const net = netOf(t, fold);
       const p = convertAt(net, t.currency, cur, t.date);
       running += p;
       values.push(Math.round(running*100)/100);
@@ -4976,7 +4997,7 @@ const SEED_DATA = [];
     });
 
     // топ заносов: самые крупные плюсы этого среза
-    const marks = list.map((t, i)=>({i, t, profit: convertAt(t.result - (paidByTicket(t) ? 0 : cost(t)), t.currency, cur, t.date)}))
+    const marks = list.map((t, i)=>({i, t, profit: convertAt(netOf(t, fold), t.currency, cur, t.date)}))
       .filter(m=> m.profit > 0)
       .sort((a, b)=> b.profit - a.profit)
       .slice(0, 5)
