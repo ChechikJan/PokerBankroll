@@ -621,6 +621,12 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
 .search-x{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:20px;height:20px;
   border:0;border-radius:50%;background:transparent;color:var(--text-faint);cursor:pointer;font-size:15px;line-height:1;}
 .search-x:hover{color:var(--text);background:rgba(255,255,255,.08);}
+.ar-sync{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;}
+.ar-sync .ar-src{font-size:11px;color:var(--text-faint);}
+.ar-sync select{padding:7px 10px;border-radius:8px;background:var(--surface);
+  border:1px solid var(--border);color:var(--text);font-family:inherit;font-size:12.5px;}
+.ar-sync select:focus{outline:none;border-color:var(--felt-bright);}
+.ar-sync .btn[disabled]{opacity:.6;cursor:default;}
 .more-row{display:flex;gap:8px;margin-top:10px;}
 .more-row .btn{flex:1;}
 .wide-modal{max-width:640px;}
@@ -768,7 +774,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v69 · 14.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v70 · 15.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -3360,16 +3366,129 @@ const SEED_DATA = [];
     box.innerHTML = Object.keys(rates.assets || {}).map(c=>{
       const v = assetRate(c);
       const u = used(c);
-      return `<div class="ar-item" title="${u.length ? 'в кошельках: ' + escapeHtml(u.join(', ')) : 'не используется в кошельках'}">
+      return `<div class="ar-item" title="${escapeHtml(srcNote(c))} · ${u.length ? 'в кошельках: ' + u.join(', ') : 'не используется в кошельках'}">
         1 <b>${c}</b> = <input type="number" step="any" min="0" data-arate="${c}" value="${v || ''}" class="${v ? '' : 'missing'}" placeholder="курс"> USD
         <button type="button" class="ar-pok ${inPoker(c) ? 'on' : ''}" data-arpok="${c}" title="Считать в покерном банкролле">БР</button>
         <button type="button" class="ar-del" data-ardel="${c}" title="Удалить курс">×</button></div>`;
     }).join('') +
     `<div class="ar-item add"><input type="text" id="arNewCode" placeholder="код, напр. USDT" maxlength="8" style="text-transform:uppercase;">
        <input type="number" step="any" min="0" id="arNewRate" placeholder="1 ед. = ? USD">
-       <button type="button" class="btn ghost tiny" id="arAdd">+ Добавить курс</button></div>`;
+       <button type="button" class="btn ghost tiny" id="arAdd">+ Добавить курс</button></div>` +
+    `<div class="ar-sync">
+       <button type="button" class="btn" id="arRefresh"
+         data-tip="Берёт цену каждой монеты с биржи, парой к USDT, и подставляет её как курс к доллару. Нужен интернет. Если биржи не отвечают, а сеть есть — в tauri.conf.json у приложения прописан CSP: добавьте в него connect-src с адресами api.binance.com, api.bybit.com и www.okx.com, либо уберите CSP.">Обновить с биржи</button>
+       <span class="ar-src">источник</span>
+       <select id="arFeed">
+         <option value="auto"${feedPref === 'auto' ? ' selected' : ''}>любая по очереди</option>
+         ${CRYPTO_FEEDS.map(f=>`<option value="${f.id}"${feedPref === f.id ? ' selected' : ''}>${f.name}</option>`).join('')}
+       </select>
+       <span class="ar-src">USDT считается долларом</span>
+     </div>`;
   }
   function cleanCode(v){ return String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+  // ===== курсы криптовалют с бирж =====
+  // У каждой биржи свой формат ответа, поэтому адаптер знает две вещи:
+  // как собрать адрес и откуда достать цену. Пара всегда к USDT: он же
+  // и принимается за доллар — на практике расхождение в доли процента.
+  const CRYPTO_FEEDS = [
+    {id:'binance', name:'Binance',
+     url: c=> `https://api.binance.com/api/v3/ticker/price?symbol=${c}USDT`,
+     pick: j=> Number(j && j.price)},
+    {id:'bybit', name:'Bybit',
+     url: c=> `https://api.bybit.com/v5/market/tickers?category=spot&symbol=${c}USDT`,
+     pick: j=> Number(j && j.result && j.result.list && j.result.list[0] && j.result.list[0].lastPrice)},
+    {id:'okx', name:'OKX',
+     url: c=> `https://www.okx.com/api/v5/market/ticker?instId=${c}-USDT`,
+     pick: j=> Number(j && j.data && j.data[0] && j.data[0].last)},
+  ];
+  // доллар к доллару тянуть с биржи незачем
+  const USD_STABLES = ['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'USDD', 'PYUSD'];
+  let feedPref = (()=>{ try{ return localStorage.getItem('ptFeed') || 'auto'; }catch(e){ return 'auto'; } })();
+
+  async function fetchJson(url, ms){
+    const ctrl = new AbortController();
+    const timer = setTimeout(()=> ctrl.abort(), ms || 9000);
+    try{
+      const r = await fetch(url, {signal: ctrl.signal, cache: 'no-store'});
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    } finally { clearTimeout(timer); }
+  }
+
+  // Возвращает {price, src} или null. Биржи перебираются по очереди:
+  // не всякая монета торгуется везде — XAUT, например, есть не у всех.
+  async function fetchAssetPrice(code){
+    const feeds = feedPref === 'auto' ? CRYPTO_FEEDS : CRYPTO_FEEDS.filter(f=> f.id === feedPref);
+    let lastErr = null;
+    for(const f of feeds){
+      try{
+        const v = f.pick(await fetchJson(f.url(code)));
+        if(v > 0) return {price: v, src: f.name};
+      }catch(e){ lastErr = e; }
+    }
+    if(lastErr) throw lastErr;
+    return null;
+  }
+
+  let ratesBusy = false;
+  async function refreshAssetRates(){
+    if(ratesBusy) return;
+    const codes = Object.keys(rates.assets || {});
+    if(!codes.length){ toast('Сначала добавьте хотя бы одну криптовалюту'); return; }
+    if(navigator.onLine === false){ toast('Нет подключения к интернету — курсы не обновить'); return; }
+    ratesBusy = true;
+    const btn = $('arRefresh');
+    if(btn){ btn.disabled = true; btn.textContent = 'Обновляю…'; }
+    if(!rates.assetSrc) rates.assetSrc = {};
+    const ok = [], miss = [], err = [];
+    await Promise.all(codes.map(async (c)=>{
+      if(USD_STABLES.includes(c)){
+        rates.assets[c] = 1;
+        rates.assetSrc[c] = {ts: Date.now(), src: 'стейблкоин'};
+        ok.push(`${c} 1,00`);
+        return;
+      }
+      try{
+        const r = await fetchAssetPrice(c);
+        if(!r){ miss.push(c); return; }
+        rates.assets[c] = Math.round(r.price * 1e6) / 1e6;
+        rates.assetSrc[c] = {ts: Date.now(), src: r.src};
+        ok.push(`${c} ${fmt(r.price)}`);
+      }catch(e){ err.push(c); }
+    }));
+    await saveRates();
+    renderRates();
+    renderAll();
+    if(btn){ btn.disabled = false; btn.textContent = 'Обновить с биржи'; }
+    ratesBusy = false;
+    if(ok.length && !err.length && !miss.length){
+      toast(`Курсы обновлены: ${ok.join(', ')}`, 'ok');
+    } else if(ok.length){
+      toast(`Обновлено: ${ok.join(', ')}. Не вышло: ${miss.concat(err).join(', ')}`, 'ok');
+    } else if(miss.length && !err.length){
+      toast(`Биржи не знают таких пар: ${miss.join(', ')}. Впишите курс вручную.`);
+    } else {
+      toast('Биржи не ответили. Проверьте интернет; если он есть, дело в настройке безопасности приложения — подробности в подсказке у кнопки.');
+    }
+  }
+
+  document.addEventListener('change', (e)=>{
+    if(e.target && e.target.id === 'arFeed'){
+      feedPref = e.target.value;
+      try{ localStorage.setItem('ptFeed', feedPref); }catch(err){}
+    }
+  });
+
+  function srcNote(c){
+    const r = (rates.assetSrc || {})[c];
+    if(!r || !r.ts) return 'курс вписан вручную';
+    const min = Math.round((Date.now() - r.ts) / 60000);
+    const when = min < 1 ? 'только что' : (min < 60 ? `${min} ${plural(min, ['минуту', 'минуты', 'минут'])} назад`
+      : (min < 1440 ? `${Math.round(min / 60)} ${plural(Math.round(min / 60), ['час', 'часа', 'часов'])} назад`
+      : `${Math.round(min / 1440)} ${plural(Math.round(min / 1440), ['день', 'дня', 'дней'])} назад`));
+    return `${r.src}, ${when}`;
+  }
 
   // Счётчик в углу панели: сколько сыграно сегодня, сколько попало под фильтры
   // и сколько записей ещё ждут результата.
@@ -6592,6 +6711,7 @@ const SEED_DATA = [];
       renderRates(); renderBankroll();
       return;
     }
+    if(el.id === 'arRefresh'){ refreshAssetRates(); return; }
     if(el.id === 'arAdd'){
       const c = cleanCode($('arNewCode').value);
       const v = parseFloat($('arNewRate').value);
