@@ -621,6 +621,15 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
 .search-x{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:20px;height:20px;
   border:0;border-radius:50%;background:transparent;color:var(--text-faint);cursor:pointer;font-size:15px;line-height:1;}
 .search-x:hover{color:var(--text);background:rgba(255,255,255,.08);}
+.dup-list{display:flex;flex-direction:column;gap:4px;margin:8px 0 10px;max-height:34vh;overflow:auto;}
+.dup-row{display:flex;flex-wrap:wrap;gap:3px 10px;align-items:baseline;
+  padding:6px 9px;border:1px solid var(--border);border-radius:7px;font-size:12px;cursor:pointer;}
+.dup-row > span{white-space:nowrap;}
+.dup-row input{flex:0 0 auto;align-self:center;}
+.dup-row:hover{background:rgba(255,255,255,.035);}
+.dup-row .dup-m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;}
+.dup-row .dup-gap{margin-left:auto;color:var(--gold);font-size:11px;
+  font-family:'IBM Plex Mono',ui-monospace,monospace;}
 .ar-sync{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;}
 .ar-sync .ar-src{font-size:11px;color:var(--text-faint);}
 .ar-sync select{padding:7px 10px;border-radius:8px;background:var(--surface);
@@ -774,7 +783,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v71 · 20.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v72 · 20.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -5644,20 +5653,23 @@ const SEED_DATA = [];
 
   // ================= Проверка базы =================
   function ckFindings(){
-    // 1. Случайные двойные записи: всё совпадает и добавлены почти одновременно.
-    //    Одинаковые турниры в один день — норма, поэтому дублем считаем только
-    //    записи, созданные в пределах 10 секунд друг от друга.
+    // 1. Случайные двойные записи: всё совпадает и добавлены в интервал
+    //    двойного клика. В начале сессии турниры добавляются пачками, и это
+    //    нормальные разные турниры, поэтому порог — доли секунды: быстрее
+    //    человек одну и ту же кнопку осознанно не нажимает.
     const sig = (t)=> [t.date, t.currency, +t.buyin || 0, +t.rebuy || 0,
                        t.result === null ? 'null' : +t.result, +t.ticket || 0,
                        (t.note || '').trim(), (t.tags || []).slice().sort().join('|')].join('~');
     const groups = {};
     tournaments.forEach(t=>{ (groups[sig(t)] = groups[sig(t)] || []).push(t); });
+    const DBL_MS = 600;
     const dups = [];
     Object.values(groups).forEach(arr=>{
       if(arr.length < 2) return;
       const withTs = arr.filter(t=> t.ts).slice().sort((a, b)=> a.ts - b.ts);
       for(let i = 1; i < withTs.length; i++){
-        if(withTs[i].ts - withTs[i - 1].ts < 10000) dups.push(withTs[i]);
+        const gap = withTs[i].ts - withTs[i - 1].ts;
+        if(gap < DBL_MS) dups.push({t: withTs[i], gap});
       }
     });
     // 2. Фрирольные «копейки»: байин меньше единицы валюты и нет тега «Фриролл».
@@ -5695,8 +5707,17 @@ const SEED_DATA = [];
        </div>`;
     $('ckBody').innerHTML =
       card('Случайные двойные записи', f.dups.length,
-        'Полностью одинаковые турниры, добавленные в пределах десяти секунд друг от друга — похоже на двойной клик. Одинаковые турниры, сыгранные в один день по-настоящему, сюда не попадают.',
-        `<button class="btn ghost" id="ckFixDup">Удалить ${f.dups.length}</button>`) +
+        'Полностью одинаковые турниры, добавленные друг за другом быстрее, чем за 0,6 секунды, — это интервал двойного клика. Когда вы в начале сессии добавляете турниры пачкой, между нажатиями проходит заметно больше, поэтому такие записи сюда не попадают. Снимите галочку с тех, что удалять не надо.',
+        f.dups.length
+          ? `<div class="dup-list">${f.dups.map(({t, gap})=>
+              `<label class="dup-row"><input type="checkbox" data-dupsel="${t.id}" checked>
+                 <span class="dup-m">${t.date}</span>
+                 <span>${escapeHtml(t.note || 'без рума')}</span>
+                 <span class="dup-m">${fmt(cost(t))} ${SYM[t.currency]}</span>
+                 <span class="dup-m">${t.result === null ? 'без результата' : fmt(t.result)}</span>
+                 <span class="dup-gap">+${gap} мс</span></label>`).join('')}</div>
+             <button class="btn ghost" id="ckFixDup">Удалить отмеченные</button>`
+          : '') +
       card('Байины-копейки', f.pennies.length,
         'Байин меньше единицы валюты — обычно так записан фриролл. Делить выигрыш на копейку бессмысленно: такая запись раздувает разброс и ROI по байину. Исправление обнуляет байин и ставит тег «Фриролл».',
         `<button class="btn ghost" id="ckFixFree">Пометить фрироллами (${f.pennies.length})</button>`) +
@@ -5711,9 +5732,11 @@ const SEED_DATA = [];
         '');
     const d = $('ckFixDup');
     if(d) d.addEventListener('click', async ()=>{
-      if(!await uiConfirm(`Удалить ${f.dups.length} повторных записей? Останется по одной из каждой пары.`)) return;
+      const kill = new Set(Array.from(document.querySelectorAll('[data-dupsel]'))
+        .filter(i=> i.checked).map(i=> i.getAttribute('data-dupsel')));
+      if(!kill.size){ toast('Ничего не отмечено'); return; }
+      if(!await uiConfirm(`Удалить ${kill.size} ${plural(kill.size, ['отмеченную запись', 'отмеченные записи', 'отмеченных записей'])}? Из каждой пары останется первая.`)) return;
       bkSave(true);
-      const kill = new Set(f.dups.map(t=>t.id));
       tournaments = tournaments.filter(t=> !kill.has(t.id));
       await saveTournaments();
       renderAll(); renderCheck();
