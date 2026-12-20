@@ -774,7 +774,7 @@ body.rv4 .c-bi{display:inline-block;padding:3px 9px;border-radius:7px;font-size:
       <h1><span class="chip-logo"></span>Банкролл</h1>
       <div class="sub">Учёт турниров в трёх валютах — с конвертацией по вашему курсу</div>
       <div class="sub mono" style="font-size:11px;color:var(--text-faint);margin-top:3px;">
-        сборка <b id="buildTag" style="color:var(--gold);">v70 · 15.12.2026</b> · записей в базе: <b id="dbCount">…</b>
+        сборка <b id="buildTag" style="color:var(--gold);">v71 · 20.12.2026</b> · записей в базе: <b id="dbCount">…</b>
       </div>
     </div>
     <div class="ledger-wrap">
@@ -2219,9 +2219,13 @@ const SEED_DATA = [];
   // место с 1-го по 8-е считается финальным столом
   const FINAL_PLACE = 8;
 
-  // Как далеко дошёл: доля поля, если известны и место, и количество игроков.
-  // Вылет в нижней половине поля — рано, 20–50% — средне, верхние 20% — поздно.
-  // Старые записи, где поля нет, продолжают считаться по времени, как раньше.
+  // Как далеко дошёл: доля поля. Вылет в нижней половине поля — рано,
+  // 20–50% — средне, верхние 20% — поздно.
+  // Записи без места и поля в расчёт не идут: раньше им ставилась оценка по
+  // времени между добавлением и внесением результата, но это смешивало два
+  // разных способа счёта в одной цифре и заметно её перекашивало.
+  // Исключение — вход, после которого сделан ре-энтри: там ранний вылет
+  // известен точно, место для этого вписывать не нужно.
   function bustBucket(t){
     if(!t || t.result === null || isExpense(t)) return null;
     const field = Number(t.field) || 0;
@@ -2232,13 +2236,8 @@ const SEED_DATA = [];
       if(share > 0.2) return 'mid';
       return 'late';
     }
-    const h = bustHours(t);
-    if(h === null) return null;
-    // многодневка сюда попадает сама: между записью и результатом проходят часы
-    const f = speedFactor(t);
-    if(h < 2 * f) return 'early';
-    if(h <= 4 * f) return 'mid';
-    return 'late';
+    if(t.rebought) return 'early';
+    return null;
   }
 
   function getPeriodRange(){
@@ -3804,7 +3803,11 @@ const SEED_DATA = [];
   async function addReentry(id){
     const t = tournaments.find(x=>x.id === id);
     if(!t) return;
+    // Этот вход закрывается, потому что игрок вылетел и перезаходит.
+    // Отмечаем это: место и поле на первом входе обычно не вписывают,
+    // но то, что вылет был ранним, мы и так знаем наверняка.
     if(t.result === null && !isExpense(t)){ t.result = 0; t.resTs = Date.now(); }
+    if(!isExpense(t) && !((t.place || 0) > 0)) t.rebought = true;
     const tags = (t.tags || []).filter(x=>x !== 'RE').concat(['RE']);
     tournaments.push({id: uid(), ts: Date.now(), date: t.date, currency: t.currency, buyin: t.buyin, rebuy: 0,
                       result: null, ticket: 0, note: t.note, tags, imported: false});
@@ -4026,19 +4029,22 @@ const SEED_DATA = [];
       ${(()=>{
         // AFS — среднее поле: только турниры, где количество игроков внесено вручную
         let fSum = 0, fN = 0, fMin = Infinity, fMax = 0, cN = 0;
+        const fAll = [];
         periodList.forEach(t=>{
           if(!isCountable(t)) return;
           cN++;
           const f = Number(t.field) || 0;
-          if(f > 0){ fSum += f; fN++; if(f < fMin) fMin = f; if(f > fMax) fMax = f; }
+          if(f > 0){ fSum += f; fN++; fAll.push(f); if(f < fMin) fMin = f; if(f > fMax) fMax = f; }
         });
         const avg = fN ? fSum / fN : 0;
+        fAll.sort((a, b)=> a - b);
+        const fMed = fN ? (fN % 2 ? fAll[(fN - 1) / 2] : (fAll[fN / 2 - 1] + fAll[fN / 2]) / 2) : 0;
         return `<div class="stat"><div class="lbl">AFS — среднее поле</div>
           <div class="val ${fN ? '' : 'neutral'}">${fN ? Math.round(avg).toLocaleString('ru-RU') : '—'}</div>
           <div class="stat-sub">${fN
             ? `Среднее количество игроков в турнире: ${fN} ${plural(fN, ['турнир', 'турнира', 'турниров'])} из ${cN} с внесённым вручную полем` +
-              (fMin === fMax ? '' : ` (от ${fMin.toLocaleString('ru-RU')} до ${fMax.toLocaleString('ru-RU')} игроков)`) +
-              '. Турниры без внесённого поля в расчёт не идут.'
+              (fMin === fMax ? '' : ` (от ${fMin.toLocaleString('ru-RU')} до ${fMax.toLocaleString('ru-RU')} игроков, медиана ${Math.round(fMed).toLocaleString('ru-RU')} — несколько огромных турниров сильно тянут среднее вверх)`) +
+              `. Остальные ${cN - fN} на среднее не влияют — поле в них не вписано. В количестве турниров, ABI, профите и ROI они при этом учтены полностью.`
             : 'Количество игроков вводится прямо в строке турнира — в окошке «AFS» слева от кнопок; оно записывается при нажатии «✓» или при сохранении результата. Турниры без него в AFS не учитываются.'}</div></div>`;
       })()}
       ${(()=>{
@@ -4083,12 +4089,13 @@ const SEED_DATA = [];
       ${(()=>{
         // как быстро выбывали и сколько было финалок
         const buckets = {early: {n: 0, profit: 0}, mid: {n: 0, profit: 0}, late: {n: 0, profit: 0}};
-        let known = 0, fin = 0, places = [], finProfit = 0;
+        let known = 0, fin = 0, places = [], finProfit = 0, byPlace = 0, byRe = 0, skipped = 0;
         periodList.forEach(t=>{
           if(!isCountable(t)) return;
           if(t.final){ fin++; finProfit += conv(t.result !== null ? netOf(t, foldSat) : 0, t.currency, t.date); if(t.place) places.push(t.place); }
           const b = bustBucket(t);
-          if(!b) return;
+          if(!b){ if(t.result !== null) skipped++; return; }
+          if((t.place || 0) > 0 && (t.field || 0) > 0) byPlace++; else byRe++;
           known++;
           buckets[b].n++;
           buckets[b].profit += conv(netOf(t, foldSat), t.currency, t.date);
@@ -4103,8 +4110,10 @@ const SEED_DATA = [];
           ? ['early', 'mid', 'late'].map(k=>
               `${BUST_SHORT[k]} — ${buckets[k].n} из ${known}, ${buckets[k].profit > 0 ? '+' : ''}${fmt(buckets[k].profit)} ${sym}`).join('; ') +
             '. Считается по месту относительно поля: рано — вылет в нижней половине (место хуже 50% поля), средне — 20–50% поля, поздно — верхние 20% поля. ' +
-            'Старые записи без места или без поля считаются по времени, как раньше: рано — нормал до 2 ч, турбо до 1 ч, гипер до 30 мин; средне — вдвое дольше; поздно — ещё дольше и многодневки.'
-          : 'Вписывайте в строке турнира место и количество игроков — выбывание считается как доля поля. Старые записи считаются по времени.';
+            `По месту посчитано ${byPlace} ${plural(byPlace, ['турнир', 'турнира', 'турниров'])}` +
+            (byRe ? `, ещё ${byRe} — первые входы перед ре-энтри: там ранний вылет известен и без места` : '') + '. ' +
+            (skipped ? `Ещё ${skipped} завершённых ${plural(skipped, ['турнир', 'турнира', 'турниров'])} сюда не попали: в них не вписаны место и поле. На количество турниров, ABI, профит и ROI это не влияет — они там учтены полностью.` : '')
+          : 'Вписывайте в строке турнира место и количество игроков — выбывание считается как доля поля. Первые входы перед ре-энтри попадают сюда сами, без места.';
         // разбивка финалок по местам: с 1-го по 8-е, остальное — отдельно
         const pl = {};
         let plOther = 0, plNone = 0;
@@ -5658,7 +5667,21 @@ const SEED_DATA = [];
     // 4. Сателлиты с билетом, помеченные финалкой: выплаты там равные,
     //    финального стола как достижения в них нет.
     const satFin = tournaments.filter(t=> t.final && satTicket(t));
-    return {dups, pennies, noTag, satFin};
+    // 5. Прошлые первые входы перед ре-энтри: место на них обычно не вписывают,
+    //    поэтому в «Выбывание» они не попадают, хотя ранний вылет там очевиден.
+    //    Ищем пару: запись без места и поля, а следом — такой же турнир с тегом
+    //    «Ре-энтри», добавленный в пределах двух часов.
+    const reMark = tournaments.filter(t=>{
+      if(isExpense(t) || t.rebought || t.result === null) return false;
+      if((t.place || 0) > 0 || (t.field || 0) > 0) return false;
+      const when = t.resTs || t.ts || 0;
+      if(!when) return false;
+      return tournaments.some(o=> o !== t && (o.tags || []).includes('RE') &&
+        o.date === t.date && o.note === t.note && o.currency === t.currency &&
+        Math.abs((o.buyin || 0) - (t.buyin || 0)) < 0.005 &&
+        (o.ts || 0) >= when && (o.ts || 0) - when < 2 * 3600 * 1000);
+    });
+    return {dups, pennies, noTag, satFin, reMark};
   }
 
   function renderCheck(){
@@ -5680,6 +5703,9 @@ const SEED_DATA = [];
       card('Финалки в сателлитах', f.satFin.length,
         'Сателлиты с выигранным билетом, помеченные финальным столом. В сателлите все места в деньгах платят одинаково — билетом, поэтому восьмое место там не достижение и статистику финалок только размывает. Исправление снимает отметку, место и билет остаются как есть.',
         `<button class="btn ghost" id="ckFixSat">Снять отметку (${f.satFin.length})</button>`) +
+      card('Первые входы перед ре-энтри', f.reMark.length,
+        'Записи, после которых в тот же час добавлен такой же турнир с тегом «Ре-энтри». Место и поле на первом входе обычно не вписывают, поэтому в «Выбывание» они не попадают — хотя ранний вылет там очевиден. Исправление помечает их как вылет до ре-энтри; на количество турниров, ABI и профит это не влияет, место и поле остаются пустыми.',
+        `<button class="btn ghost" id="ckFixRe">Отметить ${f.reMark.length}</button>`) +
       card('Завершённые турниры без типа', f.noTag.length,
         'У них нет ни одного тега, поэтому в разрез «ROI по типам турниров» они не попадают. Это импорт из Excel; проставить тип можно кнопками прямо в строке турнира.',
         '');
@@ -5692,6 +5718,15 @@ const SEED_DATA = [];
       await saveTournaments();
       renderAll(); renderCheck();
       toast(`Удалено записей: ${kill.size}`, 'ok');
+    });
+    const rm = $('ckFixRe');
+    if(rm) rm.addEventListener('click', async ()=>{
+      if(!await uiConfirm(`Пометить ${f.reMark.length} записей как вылет перед ре-энтри? Они попадут в «Выбывание» как ранний вылет. Суммы не меняются.`)) return;
+      bkSave(true);
+      f.reMark.forEach(t=>{ t.rebought = true; });
+      await saveTournaments();
+      renderAll(); renderCheck();
+      toast('Готово', 'ok');
     });
     const sf = $('ckFixSat');
     if(sf) sf.addEventListener('click', async ()=>{
@@ -6066,7 +6101,8 @@ const SEED_DATA = [];
           payFrom: t.payFrom || undefined,
           final: t.final || undefined,
           place: t.place || undefined,
-          field: t.field || undefined
+          field: t.field || undefined,
+          rebought: t.rebought || undefined
         }));
         const mode = await uiAsk({
           title: 'Загрузка из файла',
